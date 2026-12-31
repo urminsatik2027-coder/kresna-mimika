@@ -411,6 +411,115 @@ export default function App() {
     }
   };
 
+  // Export Buku Register (format & kolom sama persis dengan BUKU REGISTER INTELKAM POLRES MIMIKA.xlsx)
+  const getRegisterSheetConfig = (category) => {
+    switch (category) {
+      case 'LI':
+        return {
+          title: `BUKU REGISTER LAPORAN INFORMASI (LI) SAT INTELKAM POLRES MIMIKA TAHUN ${selectedYear}`,
+          headers: ['NO', 'NOMOR REGISTRASI', 'TANGGAL', 'PELAPOR', 'BIDANG', 'PERIHAL', 'NAMA FILE'],
+          mapRow: (it, idx) => [
+            idx + 1,
+            it.nomorRegistrasi || '',
+            formatTanggalIndonesia(it.tanggalPembuatan),
+            it.pelapor || '',
+            it.bidang || '',
+            it.perihal || '',
+            it.fileName || ''
+          ]
+        };
+      case 'LAPHAR':
+        return {
+          title: `BUKU REGISTER LAPORAN HARIAN (LAPHAR) SAT INTELKAM POLRES MIMIKA TAHUN ${selectedYear}`,
+          headers: ['NO', 'NOMOR REGISTRASI', 'TANGGAL', 'PENDAHULUAN', 'NAMA FILE'],
+          mapRow: (it, idx) => [
+            idx + 1,
+            it.nomorRegistrasi || '',
+            formatTanggalIndonesia(it.tanggalPembuatan),
+            it.pendahuluan || '',
+            it.fileName || ''
+          ]
+        };
+      case 'KIRKAT':
+      case 'KIRSUS':
+        return {
+          title: `BUKU REGISTER ${category} SAT INTELKAM POLRES MIMIKA TAHUN ${selectedYear}`,
+          headers: ['NO', 'NOMOR REGISTRASI', 'TANGGAL', 'TENTANG', 'NAMA FILE'],
+          mapRow: (it, idx) => [
+            idx + 1,
+            it.nomorRegistrasi || '',
+            formatTanggalIndonesia(it.tanggalPembuatan),
+            it.tentang || '',
+            it.fileName || ''
+          ]
+        };
+      case 'LHK':
+      case 'INFOSUS':
+        return {
+          title: `BUKU REGISTER ${category} SAT INTELKAM POLRES MIMIKA TAHUN ${selectedYear}`,
+          headers: ['NO', 'NOMOR REGISTRASI', 'TANGGAL', 'BIDANG', 'PERIHAL', 'NAMA FILE'],
+          mapRow: (it, idx) => [
+            idx + 1,
+            it.nomorRegistrasi || '',
+            formatTanggalIndonesia(it.tanggalPembuatan),
+            it.bidang || '',
+            it.perihal || '',
+            it.fileName || ''
+          ]
+        };
+      default:
+        return {
+          title: `BUKU REGISTER ${category} SAT INTELKAM POLRES MIMIKA TAHUN ${selectedYear}`,
+          headers: ['NO', 'NOMOR REGISTRASI', 'TANGGAL', 'PERIHAL', 'NAMA FILE'],
+          mapRow: (it, idx) => [
+            idx + 1,
+            it.nomorRegistrasi || '',
+            formatTanggalIndonesia(it.tanggalPembuatan),
+            it.perihal || '',
+            it.fileName || ''
+          ]
+        };
+    }
+  };
+
+  const exportBookRegisterToExcel = () => {
+    const cfg = getRegisterSheetConfig(selectedCategory);
+    const dataRows = filteredBookRecords.map(cfg.mapRow);
+
+    if (window.XLSX) {
+      const XLSX = window.XLSX;
+      const wb = XLSX.utils.book_new();
+      const wsRows = [
+        [cfg.title],
+        [],
+        cfg.headers,
+        ...dataRows
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(wsRows);
+      // Merge baris judul selebar kolom
+      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: cfg.headers.length - 1 } }];
+      const safeSheetName = selectedCategory.slice(0, 31);
+      XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+      XLSX.writeFile(wb, `BUKU_REGISTER_${selectedCategory.replace(/\s+/g, '_')}_POLRES_MIMIKA_${selectedYear}.xlsx`);
+      showToast(`Buku Register ${selectedCategory} berhasil diunduh (Excel)!`);
+    } else {
+      const csvLines = [
+        `"${cfg.title}"`,
+        '',
+        cfg.headers.map(h => `"${h}"`).join(','),
+        ...dataRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      ];
+      const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BUKU_REGISTER_${selectedCategory.replace(/\s+/g, '_')}_POLRES_MIMIKA_${selectedYear}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Buku Register ${selectedCategory} berhasil diunduh (CSV)!`);
+    }
+  };
+
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
@@ -914,6 +1023,14 @@ export default function App() {
                   >
                     <Plus className="w-4 h-4" />
                     Input Manual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exportBookRegisterToExcel}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow flex items-center gap-2 transition"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    Download Buku
                   </button>
                   <span className="text-xs font-bold text-[#1E3A8A] ml-1">
                     {filteredBookRecords.length} dokumen
