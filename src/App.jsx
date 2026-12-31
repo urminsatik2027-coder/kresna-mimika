@@ -503,20 +503,77 @@ export default function App() {
       XLSX.writeFile(wb, `BUKU_REGISTER_${selectedCategory.replace(/\s+/g, '_')}_POLRES_MIMIKA_${selectedYear}.xlsx`);
       showToast(`Buku Register ${selectedCategory} berhasil diunduh (Excel)!`);
     } else {
-      const csvLines = [
-        `"${cfg.title}"`,
-        '',
-        cfg.headers.map(h => `"${h}"`).join(','),
-        ...dataRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      ];
-      const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      // Fallback Excel (.xls) berbasis HTML Table agar kolom, border, judul & warna tetap rapi di Microsoft Excel
+      const escapeHtml = (val) =>
+        String(val ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+
+      const colCount = cfg.headers.length;
+      const theadHtml = cfg.headers
+        .map(
+          (h) =>
+            `<th style="background-color:#0B1E3D;color:#FFFFFF;font-weight:bold;border:1px solid #000000;padding:8px 10px;text-align:center;vertical-align:middle;">${escapeHtml(h)}</th>`
+        )
+        .join('');
+
+      const tbodyHtml = dataRows
+        .map((row, rIdx) => {
+          const bg = rIdx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
+          const cells = row
+            .map((cell, cIdx) => {
+              const align = cIdx === 0 || cIdx === 2 ? 'center' : 'left';
+              return `<td style="background-color:${bg};border:1px solid #000000;padding:6px 8px;text-align:${align};vertical-align:top;mso-number-format:'\\@';">${escapeHtml(cell)}</td>`;
+            })
+            .join('');
+          return `<tr>${cells}</tr>`;
+        })
+        .join('');
+
+      const excelHtml = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+          <head>
+            <meta charset="UTF-8" />
+            <!--[if gte mso 9]>
+            <xml>
+              <x:ExcelWorkbook>
+                <x:ExcelWorksheets>
+                  <x:ExcelWorksheet>
+                    <x:Name>${escapeHtml(selectedCategory.slice(0, 31))}</x:Name>
+                    <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
+                  </x:ExcelWorksheet>
+                </x:ExcelWorksheets>
+              </x:ExcelWorkbook>
+            </xml>
+            <![endif]-->
+          </head>
+          <body>
+            <table style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:11pt;">
+              <tr>
+                <td colspan="${colCount}" style="font-size:14pt;font-weight:bold;text-align:center;padding:12px 8px;background-color:#FFFFFF;color:#0B1E3D;">
+                  ${escapeHtml(cfg.title)}
+                </td>
+              </tr>
+              <tr><td colspan="${colCount}" style="height:10px;"></td></tr>
+              <thead><tr>${theadHtml}</tr></thead>
+              <tbody>${tbodyHtml}</tbody>
+            </table>
+          </body>
+        </html>
+      `;
+
+      const blob = new Blob(['\ufeff', excelHtml], {
+        type: 'application/vnd.ms-excel;charset=utf-8;'
+      });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `BUKU_REGISTER_${selectedCategory.replace(/\s+/g, '_')}_POLRES_MIMIKA_${selectedYear}.csv`;
+      a.download = `BUKU_REGISTER_${selectedCategory.replace(/\s+/g, '_')}_POLRES_MIMIKA_${selectedYear}.xls`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast(`Buku Register ${selectedCategory} berhasil diunduh (CSV)!`);
+      showToast(`Buku Register ${selectedCategory} berhasil diunduh (Excel Rapi)!`);
     }
   };
 
