@@ -1297,6 +1297,24 @@ export default function App() {
                   />
                   <button
                     type="button"
+                    onClick={() => docUploadInputRef.current?.click()}
+                    className="px-4 py-2 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0B1E3D] font-extrabold text-xs shadow flex items-center gap-2 transition"
+                    title="Upload file PDF / Word / TXT untuk dibaca & diisi otomatis"
+                  >
+                    <Upload className="w-4 h-4" />
+                    Upload PDF / Word
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openManualModal}
+                    className="px-4 py-2 rounded-xl bg-[#0B1E3D] hover:bg-[#1E3A8A] text-[#FCD34D] font-extrabold text-xs shadow flex items-center gap-2 transition"
+                    title="Tambah dokumen secara manual"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Input Manual
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleSaveAllToStorage}
                     className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow flex items-center gap-2 transition"
                     title="Simpan permanen semua data di browser agar tidak hilang saat refresh"
