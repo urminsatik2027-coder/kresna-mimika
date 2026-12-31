@@ -347,6 +347,8 @@ const INITIAL_RECORDS = [...GENERATED_LI_RECORDS, ...INITIAL_OTHER_RECORDS];
 const DEFAULT_ACCESS_PASSWORD = '31122026';
 const STORAGE_PWD_KEY = 'kresna_mimika_access_password';
 const STORAGE_LOGO_KEY = 'kresna_mimika_logo_sat_intelkam';
+const STORAGE_RECORDS_KEY = 'kresna_mimika_records_v1';
+const STORAGE_YEARS_KEY = 'kresna_mimika_years_v1';
 
 export default function App() {
   // --- STATE AUTENTIKASI & PASSWORD ---
@@ -378,9 +380,31 @@ export default function App() {
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [pwdChangeError, setPwdChangeError] = useState('');
 
-  const [records, setRecords] = useState(INITIAL_RECORDS);
+  const [records, setRecords] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_RECORDS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Abaikan jika gagal membaca localStorage
+    }
+    return INITIAL_RECORDS;
+  });
   const [activeNav, setActiveNav] = useState('rekap'); // 'rekap' | 'register' | 'dashboard' | 'settings'
-  const [years, setYears] = useState([2027]);
+  const [years, setYears] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_YEARS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Abaikan jika gagal membaca localStorage
+    }
+    return [2027];
+  });
   const [selectedYear, setSelectedYear] = useState(2027);
   const [selectedCategory, setSelectedCategory] = useState('LI');
   const [searchQuery, setSearchQuery] = useState('');
@@ -699,6 +723,30 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  // Simpan permanen ke localStorage setiap kali data records atau years berubah
+  const persistRecords = (nextRecords) => {
+    try {
+      const serializable = nextRecords.map(r => ({
+        ...r,
+        // Hindari menyimpan blob URL sementara yang kedaluwarsa setelah refresh
+        fileUrl: r.fileUrl && r.fileUrl.startsWith('blob:') ? '' : r.fileUrl
+      }));
+      localStorage.setItem(STORAGE_RECORDS_KEY, JSON.stringify(serializable));
+    } catch {
+      // Abaikan jika penyimpanan penuh
+    }
+  };
+
+  const handleSaveAllToStorage = () => {
+    persistRecords(records);
+    try {
+      localStorage.setItem(STORAGE_YEARS_KEY, JSON.stringify(years));
+    } catch {
+      // Abaikan jika penyimpanan penuh
+    }
+    showToast(`Semua data (${records.length} dokumen) berhasil disimpan permanen!`);
+  };
+
   // --- HANDLER LOGIN ---
   const handleLogin = (e) => {
     e.preventDefault();
@@ -859,17 +907,21 @@ export default function App() {
     };
 
     // Sisipkan dokumen lalu urutkan ulang & beri nomor registrasi sesuai urutan tanggal terbit
-    setRecords(prev => renumberRecordsByDate([...prev, newRecord], category, selectedYear));
+    setRecords(prev => {
+      const next = renumberRecordsByDate([...prev, newRecord], category, selectedYear);
+      persistRecords(next);
+      return next;
+    });
     setEntryModal(null);
-    showToast(`Dokumen disimpan & diurutkan sesuai tanggal terbit di Buku Register ${category}!`);
+    showToast(`Dokumen disimpan permanen & diurutkan sesuai tanggal terbit di Buku Register ${category}!`);
   };
 
   const handleStartEditRow = (item) => {
     setEditingRowId(item.id);
     setEditingRowData({
-      tanggalPembuatan: item.tanggalPembuatan || '',
+      tanggalPembuatan: item.tanggalPembuatan || getTodayIsoInSelectedYear(),
       pelapor: item.pelapor || '',
-      bidang: item.bidang || '',
+      bidang: item.bidang || BIDANG_OPTIONS[0],
       perihal: item.perihal || item.tentang || item.pendahuluan || ''
     });
   };
@@ -890,24 +942,28 @@ export default function App() {
           pendahuluan: r.category === 'LAPHAR' ? editingRowData.perihal : r.pendahuluan
         };
       });
-      return renumberRecordsByDate(updated, item.category, item.year);
+      const next = renumberRecordsByDate(updated, item.category, item.year);
+      persistRecords(next);
+      return next;
     });
     setEditingRowId(null);
     setEditingRowData({});
-    showToast('Perubahan item berhasil disimpan & diurutkan sesuai tanggal!');
+    showToast('Perubahan item berhasil disimpan permanen & diurutkan sesuai tanggal!');
   };
 
   const handleDeleteRecord = (id) => {
     setRecords(prev => {
       const target = prev.find(r => r.id === id);
       const remaining = prev.filter(r => r.id !== id);
-      if (target) {
-        return renumberRecordsByDate(remaining, target.category, target.year);
-      }
-      return remaining;
+      const next = target
+        ? renumberRecordsByDate(remaining, target.category, target.year)
+        : remaining;
+      persistRecords(next);
+      return next;
     });
-    showToast('Dokumen dihapus & nomor register dirapikan ulang.');
+    showToast('Dokumen dihapus & perubahan tersimpan permanen.');
   };
+
   // --- LAYAR LOGIN (AKSES PERTAMA) ---
   if (!isAuthenticated) {
     return (
@@ -1108,9 +1164,15 @@ export default function App() {
             <button
               onClick={() => {
                 const nextYear = Math.max(...years) + 1;
-                setYears([...years, nextYear]);
+                const nextYears = [...years, nextYear];
+                setYears(nextYears);
+                try {
+                  localStorage.setItem(STORAGE_YEARS_KEY, JSON.stringify(nextYears));
+                } catch {
+                  // Abaikan jika gagal
+                }
                 setSelectedYear(nextYear);
-                showToast(`Tahun ${nextYear} berhasil ditambahkan!`);
+                showToast(`Tahun ${nextYear} berhasil ditambahkan & disimpan!`);
               }}
               className="px-3 py-1.5 rounded-xl bg-[#0B1E3D] text-[#FCD34D] text-xs font-bold hover:bg-[#1E3A8A] transition"
             >
@@ -1235,19 +1297,12 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    onClick={() => docUploadInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0B1E3D] font-extrabold text-xs shadow flex items-center gap-2 transition"
+                    onClick={handleSaveAllToStorage}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow flex items-center gap-2 transition"
+                    title="Simpan permanen semua data di browser agar tidak hilang saat refresh"
                   >
-                    <Upload className="w-4 h-4" />
-                    Upload PDF / Word (Auto-Fill)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openManualModal}
-                    className="px-4 py-2 rounded-xl bg-[#0B1E3D] hover:bg-[#1E3A8A] text-[#FCD34D] font-extrabold text-xs shadow flex items-center gap-2 transition"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Input Manual
+                    <Save className="w-4 h-4" />
+                    Simpan Semua
                   </button>
                   <button
                     type="button"
