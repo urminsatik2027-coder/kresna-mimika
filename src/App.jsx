@@ -22,7 +22,8 @@ import {
   Upload,
   Plus,
   Save,
-  Trash2
+  Trash2,
+  Pencil
 } from 'lucide-react';
 
 // --- KONSTANTA ---
@@ -92,6 +93,113 @@ const generateAutoRegNumber = (categoryId, year, isoDate, existingRecords) => {
   };
   const prefix = prefixMap[categoryId] || categoryId;
   return `R/${prefix}-${seqStr}/${roman}/${year}/Intelkam`;
+};
+
+// Mengurutkan ulang record dalam satu kategori & tahun berdasarkan tanggal terbit (kronologis)
+const renumberRecordsByDate = (allRecords, categoryId, year) => {
+  const target = allRecords
+    .filter(r => r.category === categoryId && r.year === year)
+    .sort((a, b) => {
+      const dateCmp = (a.tanggalPembuatan || '').localeCompare(b.tanggalPembuatan || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (a.id || '').localeCompare(b.id || '');
+    });
+
+  const prefixMap = {
+    LI: 'LI',
+    LAPHAR: 'LHI',
+    LHK: 'LHK',
+    INFOSUS: 'INFOSUS',
+    KIRKAT: 'KIRKAT',
+    KIRSUS: 'KIRSUS',
+    TELAHAAN: 'TELAHAAN',
+    'NOTA DINAS': 'ND',
+    'SURAT KELUAR': 'SK'
+  };
+
+  const updatedMap = {};
+  target.forEach((rec, idx) => {
+    const seq = idx + 1;
+    const seqStr = String(seq).padStart(2, '0');
+    const monthIdx = getMonthFromIso(rec.tanggalPembuatan);
+    const roman = ROMAN_MONTHS[monthIdx] || 'I';
+    const nomorRegistrasi =
+      categoryId === 'SURAT KELUAR'
+        ? `B / ${seqStr} / ${roman} / ${year} / Intelkam`
+        : `R/${prefixMap[categoryId] || categoryId}-${seqStr}/${roman}/${year}/Intelkam`;
+
+    updatedMap[rec.id] = {
+      ...rec,
+      noUrut: seq,
+      nomorRegistrasi
+    };
+  });
+
+  return allRecords.map(r => updatedMap[r.id] || r);
+};
+
+// Ekstraksi teks sederhana dari file TXT / PDF / DOCX langsung di browser
+const extractTextFromUploadedFile = async (file) => {
+  try {
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (ext === 'txt') {
+      return await file.text();
+    }
+    const buffer = await file.arrayBuffer();
+    const decoder = new TextDecoder('latin1');
+    const raw = decoder.decode(buffer);
+    // Ambil potongan teks yang terbaca dari file biner PDF/DOC
+    const readableMatches = raw.match(/[A-Za-z0-9\s,.\-/:()]{4,}/g) || [];
+    return readableMatches.join(' ').slice(0, 15000);
+  } catch {
+    return '';
+  }
+};
+
+// Deteksi tanggal terbit dokumen (Format Indonesia: "12 Januari 2027" atau "12-01-2027" atau "2027-01-12")
+const detectDateFromText = (text, fallbackDate) => {
+  if (!text) return fallbackDate;
+  const monthNames = MONTHS_ID.map(m => m.toLowerCase());
+
+  // 1) Format "12 Januari 2027"
+  const idRegex = new RegExp(`(\\d{1,2})\\s+(${monthNames.join('|')})\\s+(20\\d{2})`, 'i');
+  const idMatch = text.match(idRegex);
+  if (idMatch) {
+    const day = String(parseInt(idMatch[1], 10)).padStart(2, '0');
+    const mIdx = monthNames.indexOf(idMatch[2].toLowerCase()) + 1;
+    const month = String(mIdx).padStart(2, '0');
+    const year = idMatch[3];
+    return `${year}-${month}-${day}`;
+  }
+
+  // 2) Format "YYYY-MM-DD"
+  const isoMatch = text.match(/(20\d{2})[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  // 3) Format "DD-MM-YYYY" atau "DD/MM/YYYY"
+  const dmyMatch = text.match(/\b(0?[1-9]|[12]\d|3[01])[-/](0?[1-9]|1[0-2])[-/](20\d{2})\b/);
+  if (dmyMatch) {
+    const day = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
+    const month = String(parseInt(dmyMatch[2], 10)).padStart(2, '0');
+    return `${dmyMatch[3]}-${month}-${day}`;
+  }
+
+  return fallbackDate;
+};
+
+// Deteksi field Perihal / Tentang / Pendahuluan dari teks dokumen
+const detectFieldFromText = (text, keywords, fallbackText) => {
+  if (!text) return fallbackText;
+  for (const kw of keywords) {
+    const regex = new RegExp(`${kw}\\s*[:\\-]\\s*([^\\n\\r]{5,180})`, 'i');
+    const match = text.match(regex);
+    if (match && match[1]) {
+      return match[1].trim();
+    }
+  }
+  return fallbackText;
 };
 
 // --- DATA AWAL 2027 (REALISTIS) ---
@@ -287,6 +395,10 @@ export default function App() {
   const [entryModal, setEntryModal] = useState(null); // null | { mode: 'autofill' | 'manual', category, fileName, fileUrl, formData }
   const docUploadInputRef = useRef(null);
 
+  // --- STATE EDIT INLINE & TOMBOL SAVE PER BARIS ---
+  const [editingRowId, setEditingRowId] = useState(null);
+  const [editingRowData, setEditingRowData] = useState({});
+
   const yearRecords = useMemo(() => {
     return records.filter(r => r.year === selectedYear);
   }, [records, selectedYear]);
@@ -305,6 +417,11 @@ export default function App() {
           (r.pelapor || '').toLowerCase().includes(q) ||
           (r.bidang || '').toLowerCase().includes(q)
         );
+      })
+      .sort((a, b) => {
+        const dateCmp = (a.tanggalPembuatan || '').localeCompare(b.tanggalPembuatan || '');
+        if (dateCmp !== 0) return dateCmp;
+        return (a.noUrut || 0) - (b.noUrut || 0);
       });
   }, [yearRecords, selectedCategory, searchQuery]);
 
@@ -611,7 +728,7 @@ export default function App() {
       setPwdChangeError('Password sebelumnya tidak sesuai! Anda wajib mengetahui password lama.');
       return;
     }
-    if (newPasswordInput.trim().length < 4) {
+    if (!newPasswordInput || newPasswordInput.length < 4) {
       setPwdChangeError('Password baru minimal harus 4 karakter.');
       return;
     }
@@ -619,24 +736,20 @@ export default function App() {
       setPwdChangeError('Konfirmasi password baru tidak cocok.');
       return;
     }
-    if (newPasswordInput === oldPasswordInput) {
-      setPwdChangeError('Password baru tidak boleh sama dengan password sebelumnya.');
-      return;
-    }
 
     setStoredPassword(newPasswordInput);
     try {
       localStorage.setItem(STORAGE_PWD_KEY, newPasswordInput);
     } catch {
-      // Abaikan jika localStorage diblokir
+      // Abaikan jika localStorage tidak tersedia
     }
     setOldPasswordInput('');
     setNewPasswordInput('');
     setConfirmPasswordInput('');
-    showToast('Password berhasil diperbarui! Gunakan password baru untuk akses berikutnya.');
+    showToast('Password akses berhasil diperbarui!');
   };
 
-  // --- HANDLER INPUT MANUAL & UPLOAD PDF/WORD AUTO-FILL ---
+  // --- HELPER TANGGAL & INPUT MANUAL ---
   const getTodayIsoInSelectedYear = () => {
     const now = new Date();
     const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -645,8 +758,8 @@ export default function App() {
   };
 
   const openManualModal = () => {
-    const defaultDate = getTodayIsoInSelectedYear();
-    const autoNo = generateAutoRegNumber(selectedCategory, selectedYear, defaultDate, records);
+    const todayIso = getTodayIsoInSelectedYear();
+    const autoNo = generateAutoRegNumber(selectedCategory, selectedYear, todayIso, records);
     setEntryModal({
       mode: 'manual',
       category: selectedCategory,
@@ -654,7 +767,7 @@ export default function App() {
       fileUrl: '',
       formData: {
         nomorRegistrasi: autoNo,
-        tanggalPembuatan: defaultDate,
+        tanggalPembuatan: todayIso,
         pelapor: selectedCategory === 'LI' ? LI_DUMMY_REPORTERS[0] : '',
         bidang: ['LI', 'LHK', 'INFOSUS'].includes(selectedCategory) ? BIDANG_OPTIONS[0] : '',
         perihal: '',
@@ -664,21 +777,39 @@ export default function App() {
     });
   };
 
-  const handleDocUploadAutoFill = (e) => {
+  const handleDocUploadAutoFill = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const rawName = file.name.replace(/\.(pdf|docx?|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
-    const defaultDate = getTodayIsoInSelectedYear();
-    const autoNo = generateAutoRegNumber(selectedCategory, selectedYear, defaultDate, records);
+    const fallbackDate = getTodayIsoInSelectedYear();
     const fileUrl = URL.createObjectURL(file);
 
-    // Deteksi cerdas bidang & pelapor dari nama file (fallback ke default kategori)
-    const lowerName = rawName.toLowerCase();
+    // Baca isi teks file secara otomatis untuk mencari tanggal terbit & informasi penting
+    const extractedText = await extractTextFromUploadedFile(file);
+    const combinedText = `${rawName} ${extractedText}`;
+
+    // Deteksi tanggal terbit dari isi dokumen / nama file
+    const detectedDate = detectDateFromText(combinedText, fallbackDate);
+    const autoNo = generateAutoRegNumber(selectedCategory, selectedYear, detectedDate, records);
+
+    // Deteksi cerdas bidang & pelapor dari isi dokumen atau nama file
+    const lowerCombined = combinedText.toLowerCase();
     const detectedBidang =
-      BIDANG_OPTIONS.find(b => lowerName.includes(b.toLowerCase())) || BIDANG_OPTIONS[0];
+      BIDANG_OPTIONS.find(b => lowerCombined.includes(b.toLowerCase())) || BIDANG_OPTIONS[0];
     const detectedPelapor =
-      LI_DUMMY_REPORTERS.find(p => lowerName.includes(p.split(' ').pop().toLowerCase())) ||
-      LI_DUMMY_REPORTERS[0];
+      LI_DUMMY_REPORTERS.find(p => lowerCombined.includes(p.split(' ').pop().toLowerCase())) ||
+      detectFieldFromText(extractedText, ['Pelapor', 'Penyusun', 'Dari'], LI_DUMMY_REPORTERS[0]);
+
+    const detectedPerihal = detectFieldFromText(
+      extractedText,
+      ['Perihal', 'Hal', 'Tentang'],
+      `Hasil pembacaan otomatis dokumen: ${rawName}`
+    );
+    const detectedPendahuluan = detectFieldFromText(
+      extractedText,
+      ['Pendahuluan', 'Uraian', 'Fakta'],
+      `Berdasarkan dokumen ${file.name}, dilaporkan situasi Kamtibmas terkait: ${rawName}.`
+    );
 
     setEntryModal({
       mode: 'autofill',
@@ -687,38 +818,34 @@ export default function App() {
       fileUrl,
       formData: {
         nomorRegistrasi: autoNo,
-        tanggalPembuatan: defaultDate,
+        tanggalPembuatan: detectedDate,
         pelapor: selectedCategory === 'LI' ? detectedPelapor : '',
         bidang: ['LI', 'LHK', 'INFOSUS'].includes(selectedCategory) ? detectedBidang : '',
         perihal: ['LI', 'LHK', 'INFOSUS', 'TELAHAAN', 'NOTA DINAS', 'SURAT KELUAR'].includes(selectedCategory)
-          ? `Hasil pembacaan otomatis dokumen: ${rawName}`
+          ? detectedPerihal
           : '',
         tentang: ['KIRKAT', 'KIRSUS'].includes(selectedCategory)
-          ? `Hasil pembacaan otomatis dokumen: ${rawName}`
+          ? detectedPerihal
           : '',
         pendahuluan: selectedCategory === 'LAPHAR'
-          ? `Berdasarkan dokumen ${file.name}, dilaporkan situasi Kamtibmas terkait: ${rawName}.`
+          ? detectedPendahuluan
           : ''
       }
     });
     e.target.value = '';
-    showToast(`Dokumen "${file.name}" berhasil dibaca otomatis!`);
+    showToast(`Dokumen "${file.name}" dibaca! Tanggal terbit terdeteksi: ${formatTanggalIndonesia(detectedDate)}`);
   };
 
   const handleSaveEntry = (e) => {
     e.preventDefault();
     if (!entryModal) return;
     const { category, fileName, fileUrl, formData } = entryModal;
-    // Pastikan nomor registrasi selalu mengikuti urutan otomatis aplikasi (bukan dari dokumen)
-    const finalNomorRegistrasi = generateAutoRegNumber(category, selectedYear, formData.tanggalPembuatan, records);
-    const seqNum = extractRegSequence(finalNomorRegistrasi, 1);
-
     const newRecord = {
       id: `${category.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
       category,
       year: selectedYear,
-      noUrut: seqNum,
-      nomorRegistrasi: finalNomorRegistrasi,
+      noUrut: 1,
+      nomorRegistrasi: '',
       tanggalPembuatan: formData.tanggalPembuatan,
       pelapor: category === 'LI' ? formData.pelapor : undefined,
       bidang: ['LI', 'LHK', 'INFOSUS'].includes(category) ? formData.bidang : undefined,
@@ -727,18 +854,59 @@ export default function App() {
         : undefined,
       tentang: ['KIRKAT', 'KIRSUS'].includes(category) ? formData.tentang : undefined,
       pendahuluan: category === 'LAPHAR' ? formData.pendahuluan : undefined,
-      fileName: fileName || `${category.replace(/\s+/g, '_')}_${String(seqNum).padStart(2, '0')}_${selectedYear}.pdf`,
-      fileUrl: fileUrl || `#file-${category}-${seqNum}`
+      fileName: fileName || `${category.replace(/\s+/g, '_')}_${selectedYear}.pdf`,
+      fileUrl: fileUrl || `#file-${category}-${Date.now()}`
     };
 
-    setRecords(prev => [newRecord, ...prev]);
+    // Sisipkan dokumen lalu urutkan ulang & beri nomor registrasi sesuai urutan tanggal terbit
+    setRecords(prev => renumberRecordsByDate([...prev, newRecord], category, selectedYear));
     setEntryModal(null);
-    showToast(`Data berhasil disimpan ke Buku Register ${category}!`);
+    showToast(`Dokumen disimpan & diurutkan sesuai tanggal terbit di Buku Register ${category}!`);
+  };
+
+  const handleStartEditRow = (item) => {
+    setEditingRowId(item.id);
+    setEditingRowData({
+      tanggalPembuatan: item.tanggalPembuatan || '',
+      pelapor: item.pelapor || '',
+      bidang: item.bidang || '',
+      perihal: item.perihal || item.tentang || item.pendahuluan || ''
+    });
+  };
+
+  const handleSaveRowEdit = (item) => {
+    setRecords(prev => {
+      const updated = prev.map(r => {
+        if (r.id !== item.id) return r;
+        return {
+          ...r,
+          tanggalPembuatan: editingRowData.tanggalPembuatan,
+          pelapor: r.category === 'LI' ? editingRowData.pelapor : r.pelapor,
+          bidang: ['LI', 'LHK', 'INFOSUS'].includes(r.category) ? editingRowData.bidang : r.bidang,
+          perihal: ['LI', 'LHK', 'INFOSUS', 'TELAHAAN', 'NOTA DINAS', 'SURAT KELUAR'].includes(r.category)
+            ? editingRowData.perihal
+            : r.perihal,
+          tentang: ['KIRKAT', 'KIRSUS'].includes(r.category) ? editingRowData.perihal : r.tentang,
+          pendahuluan: r.category === 'LAPHAR' ? editingRowData.perihal : r.pendahuluan
+        };
+      });
+      return renumberRecordsByDate(updated, item.category, item.year);
+    });
+    setEditingRowId(null);
+    setEditingRowData({});
+    showToast('Perubahan item berhasil disimpan & diurutkan sesuai tanggal!');
   };
 
   const handleDeleteRecord = (id) => {
-    setRecords(prev => prev.filter(r => r.id !== id));
-    showToast('Dokumen dihapus dari buku register.');
+    setRecords(prev => {
+      const target = prev.find(r => r.id === id);
+      const remaining = prev.filter(r => r.id !== id);
+      if (target) {
+        return renumberRecordsByDate(remaining, target.category, target.year);
+      }
+      return remaining;
+    });
+    showToast('Dokumen dihapus & nomor register dirapikan ulang.');
   };
   // --- LAYAR LOGIN (AKSES PERTAMA) ---
   if (!isAuthenticated) {
@@ -1110,41 +1278,125 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {filteredBookRecords.map((item, idx) => (
-                        <tr key={item.id} className="hover:bg-blue-50/40">
-                          <td className="px-4 py-3 font-bold text-slate-500">{idx + 1}</td>
-                          <td className="px-4 py-3 font-bold text-[#1E3A8A] whitespace-nowrap">{item.nomorRegistrasi}</td>
-                          <td className="px-4 py-3 whitespace-nowrap">{formatTanggalIndonesia(item.tanggalPembuatan)}</td>
-                          <td className="px-4 py-3">
-                            <div className="font-bold text-[#0B1E3D]">{item.pelapor || '-'}</div>
-                            {item.bidang && <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-[#0B1E3D] font-bold">{item.bidang}</span>}
-                          </td>
-                          <td className="px-4 py-3 max-w-md">{item.perihal || item.tentang || item.pendahuluan || '-'}</td>
-                          <td className="px-4 py-3 text-emerald-700 font-semibold whitespace-nowrap">
-                            {item.fileUrl && item.fileUrl.startsWith('blob:') ? (
-                              <a
-                                href={item.fileUrl}
-                                download={item.fileName}
-                                className="underline hover:text-emerald-900"
-                              >
-                                {item.fileName}
-                              </a>
-                            ) : (
-                              item.fileName || '-'
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRecord(item.id)}
-                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition"
-                              title="Hapus Dokumen"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredBookRecords.map((item, idx) => {
+                        const isEditing = editingRowId === item.id;
+                        return (
+                          <tr key={item.id} className={isEditing ? 'bg-amber-50/70' : 'hover:bg-blue-50/40'}>
+                            <td className="px-4 py-3 font-bold text-slate-500">{idx + 1}</td>
+                            <td className="px-4 py-3 font-bold text-[#1E3A8A] whitespace-nowrap">{item.nomorRegistrasi}</td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              {isEditing ? (
+                                <input
+                                  type="date"
+                                  value={editingRowData.tanggalPembuatan}
+                                  onChange={(e) => setEditingRowData(prev => ({ ...prev, tanggalPembuatan: e.target.value }))}
+                                  className="px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold text-[#0B1E3D]"
+                                />
+                              ) : (
+                                formatTanggalIndonesia(item.tanggalPembuatan)
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              {isEditing ? (
+                                <div className="space-y-1.5 min-w-[140px]">
+                                  {item.category === 'LI' && (
+                                    <input
+                                      type="text"
+                                      value={editingRowData.pelapor}
+                                      onChange={(e) => setEditingRowData(prev => ({ ...prev, pelapor: e.target.value }))}
+                                      placeholder="Pelapor..."
+                                      className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold text-[#0B1E3D]"
+                                    />
+                                  )}
+                                  {['LI', 'LHK', 'INFOSUS'].includes(item.category) && (
+                                    <select
+                                      value={editingRowData.bidang}
+                                      onChange={(e) => setEditingRowData(prev => ({ ...prev, bidang: e.target.value }))}
+                                      className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold bg-white text-[#0B1E3D]"
+                                    >
+                                      {BIDANG_OPTIONS.map(b => (
+                                        <option key={b} value={b}>{b}</option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="font-bold text-[#0B1E3D]">{item.pelapor || '-'}</div>
+                                  {item.bidang && <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-[#0B1E3D] font-bold">{item.bidang}</span>}
+                                </>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 max-w-md">
+                              {isEditing ? (
+                                <textarea
+                                  rows={2}
+                                  value={editingRowData.perihal}
+                                  onChange={(e) => setEditingRowData(prev => ({ ...prev, perihal: e.target.value }))}
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs text-[#0B1E3D]"
+                                />
+                              ) : (
+                                item.perihal || item.tentang || item.pendahuluan || '-'
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-emerald-700 font-semibold whitespace-nowrap">
+                              {item.fileUrl && item.fileUrl.startsWith('blob:') ? (
+                                <a
+                                  href={item.fileUrl}
+                                  download={item.fileName}
+                                  className="underline hover:text-emerald-900"
+                                >
+                                  {item.fileName}
+                                </a>
+                              ) : (
+                                item.fileName || '-'
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-center whitespace-nowrap">
+                              {isEditing ? (
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveRowEdit(item)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shadow transition"
+                                    title="Simpan Perubahan"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingRowId(null)}
+                                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 transition"
+                                    title="Batal"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditRow(item)}
+                                    className="p-1.5 rounded-lg text-[#1E3A8A] hover:bg-blue-100 transition"
+                                    title="Edit Item"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRecord(item.id)}
+                                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition"
+                                    title="Hapus Dokumen"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
